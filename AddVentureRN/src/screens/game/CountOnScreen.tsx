@@ -202,7 +202,7 @@ export default function CountOnScreen({ navigation }: Props) {
     const gm = GameManager.getInstance();
     await gm.saveSystem.markTutorialSeen('COUNT_ON', true);
     setTimeLeft(gm.sessionTimerLimit);
-    loadNewProblem(false);
+    loadNewProblem(false, true);
   };
 
   const startTutorialWalkthrough = async () => {
@@ -390,7 +390,7 @@ export default function CountOnScreen({ navigation }: Props) {
     if (isTutorialMode) {
       startTutorialWalkthrough();
     } else {
-      loadNewProblem(false);
+      loadNewProblem(false, true);
     }
     return () => {
       isDemoCancelled.current = true;
@@ -445,17 +445,24 @@ export default function CountOnScreen({ navigation }: Props) {
     setShowIncorrectModal(true);
   };
 
-  const loadNewProblem = (silent = false) => {
+  const loadNewProblem = (silent = false, restoreIfAvailable = false) => {
     const gm = GameManager.getInstance();
     let p: Problem;
     let isMastery = false;
 
-    if (gm.hasMasteryItems()) {
-      const mp = gm.getNextMasteryProblem();
-      if (mp) { p = mp; isMastery = true; }
-      else p = gm.generateProblem();
+    const saved = restoreIfAvailable ? gm.getActiveProblem() : null;
+    if (saved) {
+      p = saved.problem;
+      isMastery = saved.isMastery;
     } else {
-      p = gm.generateProblem();
+      if (gm.hasMasteryItems()) {
+        const mp = gm.getNextMasteryProblem();
+        if (mp) { p = mp; isMastery = true; }
+        else p = gm.generateProblem();
+      } else {
+        p = gm.generateProblem();
+      }
+      gm.setActiveProblem(p, isMastery);
     }
 
     setIsMasteryProblem(isMastery);
@@ -951,20 +958,22 @@ export default function CountOnScreen({ navigation }: Props) {
 
       {/* Tutorial Banner */}
       {isTutorialMode && (
-        <View style={styles.tutorialBanner}>
-          <View style={styles.tutorialBannerLeft}>
-            <Text style={styles.tutorialBannerIcon}>🎓</Text>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.tutorialBannerKicker}>TUTORIAL MODE</Text>
-              <Text style={styles.tutorialBannerMessage} numberOfLines={2}>
-                {tutorialMessage}
-              </Text>
+        <>
+          <View style={styles.tutorialBanner}>
+            <View style={styles.tutorialBannerLeft}>
+              <Text style={styles.tutorialBannerIcon}>🎓</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.tutorialBannerKicker}>TUTORIAL MODE</Text>
+                <Text style={styles.tutorialBannerMessage} numberOfLines={2}>
+                  {tutorialMessage}
+                </Text>
+              </View>
             </View>
           </View>
-          <TouchableOpacity style={styles.tutorialSkipBtn} onPress={skipOrEndTutorial} activeOpacity={0.8}>
+          <TouchableOpacity style={styles.tutorialSkipBtn} onPress={skipOrEndTutorial} activeOpacity={0.85}>
             <Text style={styles.tutorialSkipBtnText}>Skip ⏩</Text>
           </TouchableOpacity>
-        </View>
+        </>
       )}
 
       {/* Guided Remediation / Hint Demo Banner (during normal game) */}
@@ -1101,20 +1110,20 @@ export default function CountOnScreen({ navigation }: Props) {
             2. CENTERED BASKET SECTION
         ═══════════════════════════════════════════════════════════════════ */}
         <View
-          style={styles.basketCenterContainer}
+          style={[styles.basketCenterContainer, { zIndex: 60 }]}
           onLayout={e => {
             basketLayoutRef.current = e.nativeEvent.layout;
           }}
         >
-          <View style={[styles.oliverBasketWrapper, (isBasketHighlighted || highlightPhase === 'base') && styles.oliverBasketHighlighted]}>
+          <View style={[styles.oliverBasketWrapper, { zIndex: 10 }, (isBasketHighlighted || highlightPhase === 'base') && styles.oliverBasketHighlighted]}>
             <WickerBasketCard
-              width={Math.min(sectionWidth, 290)}
-              height={165}
+              width={Math.min(sectionWidth, 310)}
+              height={175}
               countBadge={showClues ? totalBasketFruitsCount : undefined}
               onReset={droppedFruits.length > 0 ? resetDroppedFruits : undefined}
             >
               {/* Inside basket: Fixed fruits + Dropped fruits */}
-              <View style={styles.basketFruitsInsideContainer}>
+              <View style={[styles.basketFruitsInsideContainer, { maxWidth: 270 }]}>
                 {/* Starting Fixed Number Fruits */}
                 {Array.from({ length: baseN }).map((_, i) => {
                   const fruitId = `fixed_${i}`;
@@ -1122,6 +1131,11 @@ export default function CountOnScreen({ navigation }: Props) {
                   const isCounted = assignedCount !== undefined;
                   const { tapAnim, glowAnim } = getFruitAnims(fruitId);
                   const glowOpacity = glowAnim.interpolate({ inputRange: [0, 1], outputRange: [0, 0.6] });
+                  const isVeryCompact = totalBasketFruitsCount > 12;
+                  const isCompact = totalBasketFruitsCount > 8;
+                  const itemSize = isVeryCompact ? 30 : isCompact ? 35 : 44;
+                  const itemMargin = isCompact ? 2 : 3;
+                  const emojiSize = isVeryCompact ? 17 : isCompact ? 20 : 24;
                   return (
                     <TouchableOpacity
                       key={fruitId}
@@ -1132,12 +1146,13 @@ export default function CountOnScreen({ navigation }: Props) {
                       <Animated.View
                         style={[
                           styles.basketFixedFruitItem,
+                          { width: itemSize, height: itemSize, borderRadius: itemSize / 2, margin: itemMargin },
                           highlightPhase === 'base' && styles.basketFixedFruitItemHighlighted,
                           isCounted && styles.basketFruitCounted,
                           { transform: [{ scale: tapAnim }] },
                         ]}
                       >
-                        <Text style={styles.basketFruitEmoji}>{fruitEmojiType}</Text>
+                        <Text style={[styles.basketFruitEmoji, { fontSize: emojiSize }]}>{fruitEmojiType}</Text>
                         {isCounted && !isFiveStreakActive && (
                           <View style={styles.basketCountedBadge}>
                             <Text style={styles.basketCountedBadgeText}>{assignedCount}</Text>
@@ -1155,6 +1170,11 @@ export default function CountOnScreen({ navigation }: Props) {
                   const isCounted = assignedCount !== undefined;
                   const { tapAnim, glowAnim } = getFruitAnims(f.id);
                   const glowOpacity = glowAnim.interpolate({ inputRange: [0, 1], outputRange: [0, 0.6] });
+                  const isVeryCompact = totalBasketFruitsCount > 12;
+                  const isCompact = totalBasketFruitsCount > 8;
+                  const itemSize = isVeryCompact ? 30 : isCompact ? 35 : 44;
+                  const itemMargin = isCompact ? 2 : 3;
+                  const emojiSize = isVeryCompact ? 17 : isCompact ? 20 : 24;
                   return (
                     <TouchableOpacity
                       key={f.id}
@@ -1167,11 +1187,12 @@ export default function CountOnScreen({ navigation }: Props) {
                       <Animated.View
                         style={[
                           styles.basketAddedFruitItem,
+                          { width: itemSize, height: itemSize, borderRadius: itemSize / 2, margin: itemMargin },
                           isCounted && styles.basketFruitCounted,
                           { transform: [{ scale: tapAnim }] },
                         ]}
                       >
-                        <Text style={styles.basketFruitEmoji}>{f.emoji}</Text>
+                        <Text style={[styles.basketFruitEmoji, { fontSize: emojiSize }]}>{f.emoji}</Text>
                         {isCounted && !isFiveStreakActive ? (
                           <View style={styles.basketCountedBadge}>
                             <Text style={styles.basketCountedBadgeText}>{assignedCount}</Text>
@@ -2581,10 +2602,10 @@ const styles = StyleSheet.create({
   },
   tutorialBanner: {
     backgroundColor: '#FFE082',
-    borderBottomWidth: 3,
-    borderBottomColor: '#FFA000',
+    borderBottomWidth: 4,
+    borderBottomColor: '#FF8F00',
     paddingHorizontal: 16,
-    paddingVertical: 10,
+    paddingVertical: 12,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -2598,36 +2619,45 @@ const styles = StyleSheet.create({
   tutorialBannerLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 12,
     flex: 1,
   },
   tutorialBannerIcon: {
-    fontSize: 28,
+    fontSize: 34,
   },
   tutorialBannerKicker: {
-    fontSize: 10,
+    fontSize: 15,
     fontWeight: '900',
-    color: '#E65100',
-    letterSpacing: 1,
+    color: '#D84315',
+    letterSpacing: 1.2,
+    marginBottom: 2,
   },
   tutorialBannerMessage: {
-    fontSize: 13,
-    fontWeight: 'bold',
+    fontSize: 14,
+    fontWeight: '800',
     color: '#4E342E',
   },
   tutorialSkipBtn: {
-    backgroundColor: '#FFF',
-    borderWidth: 2,
-    borderColor: '#FFA000',
-    borderRadius: 16,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    elevation: 2,
+    position: 'absolute',
+    bottom: 24,
+    right: 16,
+    zIndex: 9999,
+    elevation: 12,
+    backgroundColor: '#FF6F00',
+    borderWidth: 2.5,
+    borderColor: '#FFF',
+    borderRadius: 24,
+    paddingHorizontal: 18,
+    paddingVertical: 11,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 5,
   },
   tutorialSkipBtnText: {
-    fontSize: 13,
-    fontWeight: 'bold',
-    color: '#E65100',
+    fontSize: 15,
+    fontWeight: '900',
+    color: '#FFF',
   },
   tutorialBadge: {
     backgroundColor: '#FFF9C4',

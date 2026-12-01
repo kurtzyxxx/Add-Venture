@@ -46,8 +46,16 @@ export class GameManager {
   private sessionIncorrectProblems: SessionIncorrectProblem[] = [];
 
   // Session-locked difficulty parameters
-  public sessionAddPair: number = 1;
+  public sessionAddendLevel: number = 1;
   public sessionOperands: number[] = [];
+
+  // Random Mastery Mode tracking
+  private lastRandomProblem: Problem | null = null;
+  public lastSessionJustMastered: boolean = false;
+
+  // Active unanswered problem per strategy (retained across Home navigation & Help tutorial)
+  private activeProblems: Record<string, { problem: Problem; isMastery: boolean } | null> = {};
+  private initializedSessions: Set<string> = new Set();
 
   // Dynamic countdown timer limit
   public sessionTimerLimit: number = 120;
@@ -78,14 +86,22 @@ export class GameManager {
 
   public startSession(strategy: string): void {
     this.currentStrategy = strategy;
+
+    // Retain in-progress session & unanswered problem when returning from Home screen
+    if (this.initializedSessions.has(strategy) && this.activeProblems[strategy]) {
+      return;
+    }
+
+    this.initializedSessions.add(strategy);
     this.sessionStartTime = Date.now();
     this.masteryQueue = [];
     this.sessionIncorrectProblems = [];
     this.sessionTimerLimit = 120; // reset to 2 mins at the start of a session
 
-    // Lock the add-pair for the session based on current difficulty
+    // Lock the addend level for the session based on current difficulty
     const record = this.saveSystem.getProgress(strategy);
-    this.sessionAddPair = Math.floor(record.currentDifficulty);
+    this.sessionAddendLevel = Math.floor(record.currentDifficulty);
+    this.lastRandomProblem = null;
 
     // Create a shuffled deck of operands 1 through 9, plus one random duplicate to make 10
     const baseOperands = [1, 2, 3, 4, 5, 6, 7, 8, 9];
@@ -93,16 +109,49 @@ export class GameManager {
     this.sessionOperands = [...baseOperands, extraOperand].sort(() => Math.random() - 0.5);
   }
 
+  public getActiveProblem(strategy: string = this.currentStrategy): { problem: Problem; isMastery: boolean } | null {
+    return this.activeProblems[strategy] ?? null;
+  }
+
+  public setActiveProblem(problem: Problem, isMastery: boolean = false, strategy: string = this.currentStrategy): void {
+    this.activeProblems[strategy] = { problem, isMastery };
+  }
+
+  public clearActiveProblem(strategy: string = this.currentStrategy): void {
+    this.activeProblems[strategy] = null;
+  }
+
   public generateProblem(): Problem {
     const generator = this.generators[this.currentStrategy];
     if (!generator) throw new Error('Invalid strategy: ' + this.currentStrategy);
-    
+
+    const isMastered = this.saveSystem.isStrategyMastered(this.currentStrategy);
+    if (isMastered) {
+      // Random Mastery Mode: randomize both addend (1–9) and operand (1–9), avoiding immediate exact repeats
+      let candidate: Problem;
+      let attempts = 0;
+      do {
+        const randAddend = Math.floor(Math.random() * 9) + 1;
+        const randOperand = Math.floor(Math.random() * 9) + 1;
+        candidate = generator.generateProblemFromAddend(randAddend, randOperand);
+        attempts++;
+      } while (
+        attempts < 6 &&
+        this.lastRandomProblem &&
+        candidate.num1 === this.lastRandomProblem.num1 &&
+        candidate.num2 === this.lastRandomProblem.num2 &&
+        candidate.correctAnswer === this.lastRandomProblem.correctAnswer
+      );
+      this.lastRandomProblem = candidate;
+      return candidate;
+    }
+
     // Pop a unique operand from the deck. If exhausted, pick random.
     const operand = this.sessionOperands.length > 0 
       ? this.sessionOperands.pop()! 
       : Math.floor(Math.random() * 9) + 1;
       
-    return generator.generateProblemFromPair(this.sessionAddPair, operand);
+    return generator.generateProblemFromAddend(this.sessionAddendLevel, operand);
   }
 
   /**
@@ -111,10 +160,12 @@ export class GameManager {
    */
   public generateSimilarProblem(original: Problem): Problem {
     const generator = this.generators[this.currentStrategy];
+    const isMastered = this.saveSystem.isStrategyMastered(this.currentStrategy);
     let attempt = 0;
     while (attempt < 10) {
+      const randomAddend = isMastered ? Math.floor(Math.random() * 9) + 1 : this.sessionAddendLevel;
       const randomOperand = Math.floor(Math.random() * 9) + 1;
-      const candidate = generator.generateProblemFromPair(this.sessionAddPair, randomOperand);
+      const candidate = generator.generateProblemFromAddend(randomAddend, randomOperand);
       // Accept if it targets the same approximate range but has a different answer
       const diff = Math.abs(candidate.correctAnswer - original.correctAnswer);
       if (diff <= 2 && diff >= 0 && candidate.correctAnswer !== original.correctAnswer) {
@@ -123,8 +174,9 @@ export class GameManager {
       attempt++;
     }
     // Fallback: return a fresh problem
+    const fallbackAddend = isMastered ? Math.floor(Math.random() * 9) + 1 : this.sessionAddendLevel;
     const fallbackOperand = Math.floor(Math.random() * 9) + 1;
-    return generator.generateProblemFromPair(this.sessionAddPair, fallbackOperand);
+    return generator.generateProblemFromAddend(fallbackAddend, fallbackOperand);
   }
 
   // ── Mastery Queue API ────────────────────────────────────────────────────
@@ -253,6 +305,7 @@ export class GameManager {
 
     const activityResolved = forceResolve || isCorrect;
     if (activityResolved) {
+      this.clearActiveProblem(this.currentStrategy);
       // Dynamic timer adjustment
       if (isCorrect) {
         this.sessionTimerLimit = Math.max(15, this.sessionTimerLimit - 5); // reduce by 5s, min 15s
@@ -301,16 +354,28 @@ export class GameManager {
   public async completeAndResetSession(): Promise<SessionRecord> {
     this.masteryQueue = [];
     this.sessionIncorrectProblems = [];
+    this.activeProblems[this.currentStrategy] = null;
+    this.initializedSessions.delete(this.currentStrategy);
     const sessionRecord = await this.saveSystem.completeAndResetSession(this.currentStrategy);
     
-    // Evaluate session performance and potentially level up
+    // Evaluate session performance and potentially level up or unlock Random Mastery Mode
     const record = this.saveSystem.getProgress(this.currentStrategy);
-    const newDifficulty = this.adaptiveDifficultyEngine.evaluateSession(
-      record.currentDifficulty,
-      sessionRecord.accuracyPct,
-      sessionRecord.avgResponseTimeMs
-    );
-    await this.saveSystem.updateStrategyDifficulty(this.currentStrategy, newDifficulty);
+    const prevMastered = !!record.masteredAllLevels;
+
+    if (!prevMastered && Math.floor(record.currentDifficulty) >= 9 && sessionRecord.accuracyPct >= 70) {
+      await this.saveSystem.markStrategyMastered(this.currentStrategy);
+      this.lastSessionJustMastered = true;
+    } else {
+      this.lastSessionJustMastered = false;
+      if (!prevMastered) {
+        const newDifficulty = this.adaptiveDifficultyEngine.evaluateSession(
+          record.currentDifficulty,
+          sessionRecord.accuracyPct,
+          sessionRecord.avgResponseTimeMs
+        );
+        await this.saveSystem.updateStrategyDifficulty(this.currentStrategy, newDifficulty);
+      }
+    }
     
     return sessionRecord;
   }
@@ -325,8 +390,12 @@ export class GameManager {
     this.sessionStartTime = Date.now();
     this.masteryQueue = [];
     this.sessionIncorrectProblems = [];
-    this.sessionAddPair = 1;
+    this.sessionAddendLevel = 1;
     this.sessionOperands = [];
+    this.lastRandomProblem = null;
+    this.lastSessionJustMastered = false;
+    this.activeProblems = {};
+    this.initializedSessions.clear();
     this.sessionTimerLimit = 120;
     await this.saveSystem.resetProgress();
   }
