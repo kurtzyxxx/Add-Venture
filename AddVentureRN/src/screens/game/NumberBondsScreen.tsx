@@ -248,7 +248,7 @@ export default function NumberBondsScreen({ navigation }: Props) {
     const gm = GameManager.getInstance();
     await gm.saveSystem.markTutorialSeen('NUMBER_BONDS', true);
     setTimeLeft(gm.sessionTimerLimit);
-    loadNewProblem(false);
+    loadNewProblem(false, true);
   };
 
   const startTutorialWalkthrough = async () => {
@@ -455,7 +455,7 @@ export default function NumberBondsScreen({ navigation }: Props) {
     if (isTutorialMode) {
       startTutorialWalkthrough();
     } else {
-      loadNewProblem(false);
+      loadNewProblem(false, true);
     }
     return () => {
       isDemoCancelled.current = true;
@@ -525,18 +525,25 @@ export default function NumberBondsScreen({ navigation }: Props) {
     setShowIncorrectModal(true);
   };
 
-  const loadNewProblem = (silent = false) => {
+  const loadNewProblem = (silent = false, restoreIfAvailable = false) => {
     stopReadingAloud();
     const gm = GameManager.getInstance();
     let p: Problem;
     let isMastery = false;
 
-    if (gm.hasMasteryItems()) {
-      const mp = gm.getNextMasteryProblem();
-      if (mp) { p = mp; isMastery = true; }
-      else p = gm.generateProblem();
+    const saved = restoreIfAvailable ? gm.getActiveProblem() : null;
+    if (saved) {
+      p = saved.problem;
+      isMastery = saved.isMastery;
     } else {
-      p = gm.generateProblem();
+      if (gm.hasMasteryItems()) {
+        const mp = gm.getNextMasteryProblem();
+        if (mp) { p = mp; isMastery = true; }
+        else p = gm.generateProblem();
+      } else {
+        p = gm.generateProblem();
+      }
+      gm.setActiveProblem(p, isMastery);
     }
 
     currentProblemRef.current = p;
@@ -1137,20 +1144,22 @@ export default function NumberBondsScreen({ navigation }: Props) {
 
       {/* Tutorial Banner */}
       {isTutorialMode && (
-        <View style={styles.tutorialBanner}>
-          <View style={styles.tutorialBannerLeft}>
-            <Text style={styles.tutorialBannerIcon}>🎓</Text>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.tutorialBannerKicker}>TUTORIAL MODE</Text>
-              <Text style={styles.tutorialBannerMessage} numberOfLines={2}>
-                {tutorialMessage}
-              </Text>
+        <>
+          <View style={styles.tutorialBanner}>
+            <View style={styles.tutorialBannerLeft}>
+              <Text style={styles.tutorialBannerIcon}>🎓</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.tutorialBannerKicker}>TUTORIAL MODE</Text>
+                <Text style={styles.tutorialBannerMessage} numberOfLines={2}>
+                  {tutorialMessage}
+                </Text>
+              </View>
             </View>
           </View>
-          <TouchableOpacity style={styles.tutorialSkipBtn} onPress={skipOrEndTutorial} activeOpacity={0.8}>
+          <TouchableOpacity style={styles.tutorialSkipBtn} onPress={skipOrEndTutorial} activeOpacity={0.85}>
             <Text style={styles.tutorialSkipBtnText}>Skip ⏩</Text>
           </TouchableOpacity>
-        </View>
+        </>
       )}
 
       {/* Guided Remediation / Hint Demo Banner (during normal game) */}
@@ -2837,10 +2846,10 @@ const styles = StyleSheet.create({
   },
   tutorialBanner: {
     backgroundColor: '#FFE082',
-    borderBottomWidth: 3,
-    borderBottomColor: '#FFA000',
+    borderBottomWidth: 4,
+    borderBottomColor: '#FF8F00',
     paddingHorizontal: 16,
-    paddingVertical: 10,
+    paddingVertical: 12,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -2854,36 +2863,45 @@ const styles = StyleSheet.create({
   tutorialBannerLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 12,
     flex: 1,
   },
   tutorialBannerIcon: {
-    fontSize: 28,
+    fontSize: 34,
   },
   tutorialBannerKicker: {
-    fontSize: 10,
+    fontSize: 15,
     fontWeight: '900',
-    color: '#E65100',
-    letterSpacing: 1,
+    color: '#D84315',
+    letterSpacing: 1.2,
+    marginBottom: 2,
   },
   tutorialBannerMessage: {
-    fontSize: 13,
-    fontWeight: 'bold',
+    fontSize: 14,
+    fontWeight: '800',
     color: '#4E342E',
   },
   tutorialSkipBtn: {
-    backgroundColor: '#FFF',
-    borderWidth: 2,
-    borderColor: '#FFA000',
-    borderRadius: 16,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    elevation: 2,
+    position: 'absolute',
+    bottom: 24,
+    right: 16,
+    zIndex: 9999,
+    elevation: 12,
+    backgroundColor: '#FF6F00',
+    borderWidth: 2.5,
+    borderColor: '#FFF',
+    borderRadius: 24,
+    paddingHorizontal: 18,
+    paddingVertical: 11,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 5,
   },
   tutorialSkipBtnText: {
-    fontSize: 13,
-    fontWeight: 'bold',
-    color: '#E65100',
+    fontSize: 15,
+    fontWeight: '900',
+    color: '#FFF',
   },
   tutorialBadge: {
     backgroundColor: '#FFF9C4',
