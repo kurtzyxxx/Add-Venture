@@ -45,6 +45,7 @@ export default function CountOnScreen({ navigation }: Props) {
   const isDemonstratingRef = useRef(false);
   const [isHintDemo, setIsHintDemo] = useState(false);
   const isHintDemoRef = useRef(false);
+  const [isNarrating, setIsNarrating] = useState(false);
   const [highlightPhase, setHighlightPhase] = useState<'idle' | 'base' | 'extra' | 'total'>('idle');
   const readingTokenRef = useRef(0);
   const [demoMessage, setDemoMessage] = useState('');
@@ -93,8 +94,8 @@ export default function CountOnScreen({ navigation }: Props) {
   const [showViewBasket, setShowViewBasket] = useState(false);
 
   // In-Game Live Tutorial Walkthrough State
-  const [isTutorialMode, setIsTutorialMode] = useState(true);
-  const isTutorialModeRef = useRef(true);
+  const [isTutorialMode, setIsTutorialMode] = useState(() => GameManager.getInstance().saveSystem.shouldShowTutorial('COUNT_ON'));
+  const isTutorialModeRef = useRef(isTutorialMode);
   const [tutorialFinished, setTutorialFinished] = useState(false);
   const [tutorialMessage, setTutorialMessage] = useState('Watch Oliver show you how to play!');
 
@@ -119,12 +120,17 @@ export default function CountOnScreen({ navigation }: Props) {
     readingTokenRef.current++;
     AudioManager.stopSpeech();
     setHighlightPhase('idle');
+    setIsNarrating(false);
   };
 
   const readProblemAloud = async (targetProblem: Problem | null = null) => {
     const p = targetProblem ?? currentProblemRef.current ?? problem;
-    if (!p || isDemonstratingRef.current || isTutorialModeRef.current) return;
+    if (!p || isDemonstratingRef.current || isTutorialModeRef.current) {
+      setIsNarrating(false);
+      return;
+    }
 
+    setIsNarrating(true);
     const token = ++readingTokenRef.current;
     AudioManager.stopSpeech();
 
@@ -169,6 +175,7 @@ export default function CountOnScreen({ navigation }: Props) {
     } finally {
       if (readingTokenRef.current === token) {
         setHighlightPhase('idle');
+        setIsNarrating(false);
       }
     }
   };
@@ -193,8 +200,9 @@ export default function CountOnScreen({ navigation }: Props) {
     setHighlightPhase('idle');
 
     const gm = GameManager.getInstance();
+    await gm.saveSystem.markTutorialSeen('COUNT_ON', true);
     setTimeLeft(gm.sessionTimerLimit);
-    loadNewProblem(false);
+    loadNewProblem(false, true);
   };
 
   const startTutorialWalkthrough = async () => {
@@ -382,7 +390,7 @@ export default function CountOnScreen({ navigation }: Props) {
     if (isTutorialMode) {
       startTutorialWalkthrough();
     } else {
-      loadNewProblem(false);
+      loadNewProblem(false, true);
     }
     return () => {
       isDemoCancelled.current = true;
@@ -395,9 +403,9 @@ export default function CountOnScreen({ navigation }: Props) {
     startTutorialWalkthrough();
   };
 
-  // Timer only runs during active gameplay
+  // Timer only runs during active gameplay (waits until narrator finishes dictating the problem)
   useEffect(() => {
-    if (isTutorialMode || isDemonstrating || showGreatJob || showFiveStreak || showIncorrectModal || !problem) {
+    if (isTutorialMode || isDemonstrating || isNarrating || showGreatJob || showFiveStreak || showIncorrectModal || !problem) {
       if (timerRef.current) {
         clearInterval(timerRef.current);
         timerRef.current = null;
@@ -412,7 +420,7 @@ export default function CountOnScreen({ navigation }: Props) {
         timerRef.current = null;
       }
     };
-  }, [isTutorialMode, isDemonstrating, showGreatJob, showFiveStreak, showIncorrectModal, problem]);
+  }, [isTutorialMode, isDemonstrating, isNarrating, showGreatJob, showFiveStreak, showIncorrectModal, problem]);
 
   useEffect(() => {
     if (timeLeft === 0 && !isTutorialMode && !isDemonstrating && !showGreatJob && !showFiveStreak && !showIncorrectModal && problem && selectedAnswer === null) {
@@ -437,17 +445,24 @@ export default function CountOnScreen({ navigation }: Props) {
     setShowIncorrectModal(true);
   };
 
-  const loadNewProblem = (silent = false) => {
+  const loadNewProblem = (silent = false, restoreIfAvailable = false) => {
     const gm = GameManager.getInstance();
     let p: Problem;
     let isMastery = false;
 
-    if (gm.hasMasteryItems()) {
-      const mp = gm.getNextMasteryProblem();
-      if (mp) { p = mp; isMastery = true; }
-      else p = gm.generateProblem();
+    const saved = restoreIfAvailable ? gm.getActiveProblem() : null;
+    if (saved) {
+      p = saved.problem;
+      isMastery = saved.isMastery;
     } else {
-      p = gm.generateProblem();
+      if (gm.hasMasteryItems()) {
+        const mp = gm.getNextMasteryProblem();
+        if (mp) { p = mp; isMastery = true; }
+        else p = gm.generateProblem();
+      } else {
+        p = gm.generateProblem();
+      }
+      gm.setActiveProblem(p, isMastery);
     }
 
     setIsMasteryProblem(isMastery);
@@ -491,6 +506,7 @@ export default function CountOnScreen({ navigation }: Props) {
     setOptions(Array.from(opts).sort((a, b) => a - b));
 
     if (!silent) {
+      setIsNarrating(true);
       setTimeout(() => {
         if (isMastery) {
           AudioManager.speak('Keep going! Practice makes perfect.', { rate: 0.78, pitch: 1.3 });
@@ -499,11 +515,14 @@ export default function CountOnScreen({ navigation }: Props) {
           readProblemAloud(p);
         }
       }, 350);
+    } else {
+      setIsNarrating(false);
     }
   };
 
   // Drag fruit from tree into Oliver's basket
   const handleDrop = (fruitId: string) => {
+    AudioManager.playSfx('pop');
     stopReadingAloud();
     setBasketFeedback(null);
     setCountedFruits({});
@@ -542,6 +561,7 @@ export default function CountOnScreen({ navigation }: Props) {
 
   // Reset all dragged fruits back to tree
   const resetDroppedFruits = () => {
+    AudioManager.playSfx('click');
     stopReadingAloud();
     setBasketFeedback(null);
     setRoundKey(k => k + 1);
@@ -549,7 +569,7 @@ export default function CountOnScreen({ navigation }: Props) {
     setCountedFruits({});
     setSelectedAnswer(null);
     AudioManager.stopSpeech();
-    AudioManager.speak('Fruits reset to tree.', { rate: 0.95, pitch: 1.25 });
+    AudioManager.playVoiceClip('fruits_reset');
   };
 
   // Sequential arbitrary-order basket fruit tap to count
@@ -559,6 +579,7 @@ export default function CountOnScreen({ navigation }: Props) {
     try {
       Vibration.vibrate(25);
     } catch {}
+    AudioManager.playSfx('pop');
 
     const profile = GameManager.getInstance().saveSystem.getProfile();
     const isFiveStreakActive = profile.consecutiveCorrect >= HINT_DISABLE_THRESHOLD;
@@ -590,7 +611,11 @@ export default function CountOnScreen({ navigation }: Props) {
 
     if (!isFiveStreakActive) {
       AudioManager.stopSpeech();
-      AudioManager.speak(`${spokenNumber}`, { rate: 0.95, pitch: 1.35 });
+      if (spokenNumber >= 1 && spokenNumber <= 10) {
+        AudioManager.playVoiceClip(`num_${spokenNumber}` as any);
+      } else {
+        AudioManager.speak(`${spokenNumber}`, { rate: 0.95, pitch: 1.35 });
+      }
     }
 
     // Bounce and glow animation
@@ -657,6 +682,7 @@ export default function CountOnScreen({ navigation }: Props) {
     );
 
     if (isCorrect) {
+      AudioManager.playSfx('correct');
       let wasMastered = false;
       if (isMasteryProblem) wasMastered = gm.recordMasteryCorrect(problem);
       const newCount = gm.getSessionActivityCount();
@@ -666,6 +692,7 @@ export default function CountOnScreen({ navigation }: Props) {
       setShowViewBasket(false);
       setShowGreatJob(true);
     } else {
+      AudioManager.playSfx('wrong');
       if (isMasteryProblem) gm.recordMasteryIncorrect(problem);
       setShowViewBasket(false);
       setLastWrongAnswer(selectedAnswer);
@@ -931,20 +958,22 @@ export default function CountOnScreen({ navigation }: Props) {
 
       {/* Tutorial Banner */}
       {isTutorialMode && (
-        <View style={styles.tutorialBanner}>
-          <View style={styles.tutorialBannerLeft}>
-            <Text style={styles.tutorialBannerIcon}>🎓</Text>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.tutorialBannerKicker}>TUTORIAL MODE</Text>
-              <Text style={styles.tutorialBannerMessage} numberOfLines={2}>
-                {tutorialMessage}
-              </Text>
+        <>
+          <View style={styles.tutorialBanner}>
+            <View style={styles.tutorialBannerLeft}>
+              <Text style={styles.tutorialBannerIcon}>🎓</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.tutorialBannerKicker}>TUTORIAL MODE</Text>
+                <Text style={styles.tutorialBannerMessage} numberOfLines={2}>
+                  {tutorialMessage}
+                </Text>
+              </View>
             </View>
           </View>
-          <TouchableOpacity style={styles.tutorialSkipBtn} onPress={skipOrEndTutorial} activeOpacity={0.8}>
+          <TouchableOpacity style={styles.tutorialSkipBtn} onPress={skipOrEndTutorial} activeOpacity={0.85}>
             <Text style={styles.tutorialSkipBtnText}>Skip ⏩</Text>
           </TouchableOpacity>
-        </View>
+        </>
       )}
 
       {/* Guided Remediation / Hint Demo Banner (during normal game) */}
@@ -1081,20 +1110,20 @@ export default function CountOnScreen({ navigation }: Props) {
             2. CENTERED BASKET SECTION
         ═══════════════════════════════════════════════════════════════════ */}
         <View
-          style={styles.basketCenterContainer}
+          style={[styles.basketCenterContainer, { zIndex: 60 }]}
           onLayout={e => {
             basketLayoutRef.current = e.nativeEvent.layout;
           }}
         >
-          <View style={[styles.oliverBasketWrapper, (isBasketHighlighted || highlightPhase === 'base') && styles.oliverBasketHighlighted]}>
+          <View style={[styles.oliverBasketWrapper, { zIndex: 10 }, (isBasketHighlighted || highlightPhase === 'base') && styles.oliverBasketHighlighted]}>
             <WickerBasketCard
-              width={Math.min(sectionWidth, 290)}
-              height={165}
+              width={Math.min(sectionWidth, 310)}
+              height={175}
               countBadge={showClues ? totalBasketFruitsCount : undefined}
               onReset={droppedFruits.length > 0 ? resetDroppedFruits : undefined}
             >
               {/* Inside basket: Fixed fruits + Dropped fruits */}
-              <View style={styles.basketFruitsInsideContainer}>
+              <View style={[styles.basketFruitsInsideContainer, { maxWidth: 270 }]}>
                 {/* Starting Fixed Number Fruits */}
                 {Array.from({ length: baseN }).map((_, i) => {
                   const fruitId = `fixed_${i}`;
@@ -1102,6 +1131,11 @@ export default function CountOnScreen({ navigation }: Props) {
                   const isCounted = assignedCount !== undefined;
                   const { tapAnim, glowAnim } = getFruitAnims(fruitId);
                   const glowOpacity = glowAnim.interpolate({ inputRange: [0, 1], outputRange: [0, 0.6] });
+                  const isVeryCompact = totalBasketFruitsCount > 12;
+                  const isCompact = totalBasketFruitsCount > 8;
+                  const itemSize = isVeryCompact ? 30 : isCompact ? 35 : 44;
+                  const itemMargin = isCompact ? 2 : 3;
+                  const emojiSize = isVeryCompact ? 17 : isCompact ? 20 : 24;
                   return (
                     <TouchableOpacity
                       key={fruitId}
@@ -1112,12 +1146,13 @@ export default function CountOnScreen({ navigation }: Props) {
                       <Animated.View
                         style={[
                           styles.basketFixedFruitItem,
+                          { width: itemSize, height: itemSize, borderRadius: itemSize / 2, margin: itemMargin },
                           highlightPhase === 'base' && styles.basketFixedFruitItemHighlighted,
                           isCounted && styles.basketFruitCounted,
                           { transform: [{ scale: tapAnim }] },
                         ]}
                       >
-                        <Text style={styles.basketFruitEmoji}>{fruitEmojiType}</Text>
+                        <Text style={[styles.basketFruitEmoji, { fontSize: emojiSize }]}>{fruitEmojiType}</Text>
                         {isCounted && !isFiveStreakActive && (
                           <View style={styles.basketCountedBadge}>
                             <Text style={styles.basketCountedBadgeText}>{assignedCount}</Text>
@@ -1135,6 +1170,11 @@ export default function CountOnScreen({ navigation }: Props) {
                   const isCounted = assignedCount !== undefined;
                   const { tapAnim, glowAnim } = getFruitAnims(f.id);
                   const glowOpacity = glowAnim.interpolate({ inputRange: [0, 1], outputRange: [0, 0.6] });
+                  const isVeryCompact = totalBasketFruitsCount > 12;
+                  const isCompact = totalBasketFruitsCount > 8;
+                  const itemSize = isVeryCompact ? 30 : isCompact ? 35 : 44;
+                  const itemMargin = isCompact ? 2 : 3;
+                  const emojiSize = isVeryCompact ? 17 : isCompact ? 20 : 24;
                   return (
                     <TouchableOpacity
                       key={f.id}
@@ -1147,11 +1187,12 @@ export default function CountOnScreen({ navigation }: Props) {
                       <Animated.View
                         style={[
                           styles.basketAddedFruitItem,
+                          { width: itemSize, height: itemSize, borderRadius: itemSize / 2, margin: itemMargin },
                           isCounted && styles.basketFruitCounted,
                           { transform: [{ scale: tapAnim }] },
                         ]}
                       >
-                        <Text style={styles.basketFruitEmoji}>{f.emoji}</Text>
+                        <Text style={[styles.basketFruitEmoji, { fontSize: emojiSize }]}>{f.emoji}</Text>
                         {isCounted && !isFiveStreakActive ? (
                           <View style={styles.basketCountedBadge}>
                             <Text style={styles.basketCountedBadgeText}>{assignedCount}</Text>
@@ -1432,6 +1473,7 @@ export default function CountOnScreen({ navigation }: Props) {
                         isHighlighted && styles.zoomOptionBoxHighlighted,
                       ]}
                       onPress={() => {
+                        AudioManager.playSfx('click');
                         setSelectedAnswer(opt);
                         AudioManager.stopSpeech();
                         AudioManager.speak(`${opt}`, { rate: 0.9, pitch: 1.3 });
@@ -2019,19 +2061,21 @@ const styles = StyleSheet.create({
     position: 'relative',
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'visible',
   },
   basketInsideBowl: {
     position: 'absolute',
     alignItems: 'center',
     justifyContent: 'center',
-    overflow: 'hidden',
+    overflow: 'visible',
   },
   basketFruitsInsideContainer: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     justifyContent: 'center',
     alignItems: 'center',
-    maxWidth: 240,
+    maxWidth: 250,
+    overflow: 'visible',
   },
   basketFixedFruitItem: {
     margin: 3,
@@ -2239,11 +2283,13 @@ const styles = StyleSheet.create({
     position: 'relative',
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'visible',
   },
   topBasketInnerBowl: {
     position: 'absolute',
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'visible',
   },
   topBasketCountBadge: {
     position: 'absolute',
@@ -2556,10 +2602,10 @@ const styles = StyleSheet.create({
   },
   tutorialBanner: {
     backgroundColor: '#FFE082',
-    borderBottomWidth: 3,
-    borderBottomColor: '#FFA000',
+    borderBottomWidth: 4,
+    borderBottomColor: '#FF8F00',
     paddingHorizontal: 16,
-    paddingVertical: 10,
+    paddingVertical: 12,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -2573,36 +2619,45 @@ const styles = StyleSheet.create({
   tutorialBannerLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 12,
     flex: 1,
   },
   tutorialBannerIcon: {
-    fontSize: 28,
+    fontSize: 34,
   },
   tutorialBannerKicker: {
-    fontSize: 10,
+    fontSize: 15,
     fontWeight: '900',
-    color: '#E65100',
-    letterSpacing: 1,
+    color: '#D84315',
+    letterSpacing: 1.2,
+    marginBottom: 2,
   },
   tutorialBannerMessage: {
-    fontSize: 13,
-    fontWeight: 'bold',
+    fontSize: 14,
+    fontWeight: '800',
     color: '#4E342E',
   },
   tutorialSkipBtn: {
-    backgroundColor: '#FFF',
-    borderWidth: 2,
-    borderColor: '#FFA000',
-    borderRadius: 16,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    elevation: 2,
+    position: 'absolute',
+    bottom: 24,
+    right: 16,
+    zIndex: 9999,
+    elevation: 12,
+    backgroundColor: '#FF6F00',
+    borderWidth: 2.5,
+    borderColor: '#FFF',
+    borderRadius: 24,
+    paddingHorizontal: 18,
+    paddingVertical: 11,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 5,
   },
   tutorialSkipBtnText: {
-    fontSize: 13,
-    fontWeight: 'bold',
-    color: '#E65100',
+    fontSize: 15,
+    fontWeight: '900',
+    color: '#FFF',
   },
   tutorialBadge: {
     backgroundColor: '#FFF9C4',

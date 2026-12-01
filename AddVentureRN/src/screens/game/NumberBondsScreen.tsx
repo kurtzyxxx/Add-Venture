@@ -59,6 +59,7 @@ export default function NumberBondsScreen({ navigation }: Props) {
   const isDemonstratingRef = useRef(false);
   const [isHintDemo, setIsHintDemo] = useState(false);
   const isHintDemoRef = useRef(false);
+  const [isNarrating, setIsNarrating] = useState(false);
   const [demoMessage, setDemoMessage] = useState('');
   const [highlightedFruitId, setHighlightedFruitId] = useState<string | null>(null);
   const [animatingFruitId, setAnimatingFruitId] = useState<string | null>(null);
@@ -118,8 +119,8 @@ export default function NumberBondsScreen({ navigation }: Props) {
   const currentProblemRef = useRef<Problem | null>(null);
 
   // In-game tutorial walkthrough mode
-  const [isTutorialMode, setIsTutorialMode] = useState(true);
-  const isTutorialModeRef = useRef(true);
+  const [isTutorialMode, setIsTutorialMode] = useState(() => GameManager.getInstance().saveSystem.shouldShowTutorial('NUMBER_BONDS'));
+  const isTutorialModeRef = useRef(isTutorialMode);
   const [tutorialMessage, setTutorialMessage] = useState('');
   const [tutorialFinished, setTutorialFinished] = useState(false);
   const [roundKey, setRoundKey] = useState(0);
@@ -155,12 +156,17 @@ export default function NumberBondsScreen({ navigation }: Props) {
     readingTokenRef.current++;
     AudioManager.stopSpeech();
     setHighlightPhase('idle');
+    setIsNarrating(false);
   };
 
   const readProblemAloud = async (targetProblem: Problem | null = null) => {
     const p = targetProblem ?? currentProblemRef.current ?? problem;
-    if (!p || isDemonstratingRef.current || isTutorialModeRef.current) return;
+    if (!p || isDemonstratingRef.current || isTutorialModeRef.current) {
+      setIsNarrating(false);
+      return;
+    }
 
+    setIsNarrating(true);
     const token = ++readingTokenRef.current;
     AudioManager.stopSpeech();
 
@@ -204,6 +210,7 @@ export default function NumberBondsScreen({ navigation }: Props) {
     } finally {
       if (readingTokenRef.current === token) {
         setHighlightPhase('idle');
+        setIsNarrating(false);
       }
     }
   };
@@ -239,8 +246,9 @@ export default function NumberBondsScreen({ navigation }: Props) {
     setHighlightPhase('idle');
 
     const gm = GameManager.getInstance();
+    await gm.saveSystem.markTutorialSeen('NUMBER_BONDS', true);
     setTimeLeft(gm.sessionTimerLimit);
-    loadNewProblem(false);
+    loadNewProblem(false, true);
   };
 
   const startTutorialWalkthrough = async () => {
@@ -447,7 +455,7 @@ export default function NumberBondsScreen({ navigation }: Props) {
     if (isTutorialMode) {
       startTutorialWalkthrough();
     } else {
-      loadNewProblem(false);
+      loadNewProblem(false, true);
     }
     return () => {
       isDemoCancelled.current = true;
@@ -460,9 +468,9 @@ export default function NumberBondsScreen({ navigation }: Props) {
     startTutorialWalkthrough();
   };
 
-  // Timer only runs during active gameplay
+  // Timer only runs during active gameplay (waits until narrator finishes dictating the problem)
   useEffect(() => {
-    if (isTutorialMode || isDemonstrating || showGreatJob || showFiveStreak || showIncorrectModal || showTotalModal || !problem) {
+    if (isTutorialMode || isDemonstrating || isNarrating || showGreatJob || showFiveStreak || showIncorrectModal || showTotalModal || !problem) {
       if (timerRef.current) {
         clearInterval(timerRef.current);
         timerRef.current = null;
@@ -477,7 +485,7 @@ export default function NumberBondsScreen({ navigation }: Props) {
         timerRef.current = null;
       }
     };
-  }, [isTutorialMode, isDemonstrating, showGreatJob, showFiveStreak, showIncorrectModal, showTotalModal, problem]);
+  }, [isTutorialMode, isDemonstrating, isNarrating, showGreatJob, showFiveStreak, showIncorrectModal, showTotalModal, problem]);
 
   useEffect(() => {
     if (timeLeft === 0 && !isTutorialMode && !isDemonstrating && !showGreatJob && !showFiveStreak && !showIncorrectModal && !showTotalModal && problem && selectedOption === null) {
@@ -517,18 +525,25 @@ export default function NumberBondsScreen({ navigation }: Props) {
     setShowIncorrectModal(true);
   };
 
-  const loadNewProblem = (silent = false) => {
+  const loadNewProblem = (silent = false, restoreIfAvailable = false) => {
     stopReadingAloud();
     const gm = GameManager.getInstance();
     let p: Problem;
     let isMastery = false;
 
-    if (gm.hasMasteryItems()) {
-      const mp = gm.getNextMasteryProblem();
-      if (mp) { p = mp; isMastery = true; }
-      else p = gm.generateProblem();
+    const saved = restoreIfAvailable ? gm.getActiveProblem() : null;
+    if (saved) {
+      p = saved.problem;
+      isMastery = saved.isMastery;
     } else {
-      p = gm.generateProblem();
+      if (gm.hasMasteryItems()) {
+        const mp = gm.getNextMasteryProblem();
+        if (mp) { p = mp; isMastery = true; }
+        else p = gm.generateProblem();
+      } else {
+        p = gm.generateProblem();
+      }
+      gm.setActiveProblem(p, isMastery);
     }
 
     currentProblemRef.current = p;
@@ -570,6 +585,7 @@ export default function NumberBondsScreen({ navigation }: Props) {
     setTreeFruits(newTreeFruits);
 
     if (!silent) {
+      setIsNarrating(true);
       setTimeout(() => {
         if (isMastery) {
           AudioManager.speak('Keep going! Practice makes perfect.', { rate: 0.78, pitch: 1.3 });
@@ -578,11 +594,14 @@ export default function NumberBondsScreen({ navigation }: Props) {
           readProblemAloud(p);
         }
       }, 350);
+    } else {
+      setIsNarrating(false);
     }
   };
 
   // Tap-to-select fruit from canopy (Hybrid interaction FR-NB-02)
   const handleSelectFruit = (fruitId: string) => {
+    AudioManager.playSfx('pop');
     stopReadingAloud();
     if (isDemonstrating) return;
     try {
@@ -618,6 +637,7 @@ export default function NumberBondsScreen({ navigation }: Props) {
 
   // Drag or Tap fruit from canopy into right basket with magnetic snap feedback
   const handleDropFruit = (fruitId: string) => {
+    AudioManager.playSfx('pop');
     stopReadingAloud();
     try {
       Vibration.vibrate(40);
@@ -776,6 +796,7 @@ export default function NumberBondsScreen({ navigation }: Props) {
 
   // Tap fruit in right basket to return to tree (or long-press)
   const handleRemoveFruit = (fruitId: string) => {
+    AudioManager.playSfx('pop');
     stopReadingAloud();
     try {
       Vibration.vibrate(25);
@@ -800,6 +821,7 @@ export default function NumberBondsScreen({ navigation }: Props) {
 
   // Reset right basket
   const handleResetRightBasket = () => {
+    AudioManager.playSfx('click');
     stopReadingAloud();
     try {
       Vibration.vibrate(25);
@@ -813,7 +835,7 @@ export default function NumberBondsScreen({ navigation }: Props) {
     setTreeFruits(prev => prev.map(f => ({ ...f, dropped: false })));
     setSelectedOption(null);
     AudioManager.stopSpeech();
-    AudioManager.speak('Basket cleared.', { rate: 0.95, pitch: 1.25 });
+    AudioManager.playVoiceClip('fruits_reset');
   };
 
   // Reset all tree fruits and player answer selection
@@ -845,6 +867,7 @@ export default function NumberBondsScreen({ navigation }: Props) {
     );
 
     if (isCorrect) {
+      AudioManager.playSfx('correct');
       let wasMastered = false;
       if (isMasteryProblem) wasMastered = gm.recordMasteryCorrect(problem);
       const newCount = gm.getSessionActivityCount();
@@ -853,6 +876,7 @@ export default function NumberBondsScreen({ navigation }: Props) {
       setJustMastered(wasMastered);
       setShowGreatJob(true);
     } else {
+      AudioManager.playSfx('wrong');
       if (isMasteryProblem) gm.recordMasteryIncorrect(problem);
       setLastWrongAnswer(selectedOption);
       setIsTimeoutError(false);
@@ -1120,20 +1144,22 @@ export default function NumberBondsScreen({ navigation }: Props) {
 
       {/* Tutorial Banner */}
       {isTutorialMode && (
-        <View style={styles.tutorialBanner}>
-          <View style={styles.tutorialBannerLeft}>
-            <Text style={styles.tutorialBannerIcon}>🎓</Text>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.tutorialBannerKicker}>TUTORIAL MODE</Text>
-              <Text style={styles.tutorialBannerMessage} numberOfLines={2}>
-                {tutorialMessage}
-              </Text>
+        <>
+          <View style={styles.tutorialBanner}>
+            <View style={styles.tutorialBannerLeft}>
+              <Text style={styles.tutorialBannerIcon}>🎓</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.tutorialBannerKicker}>TUTORIAL MODE</Text>
+                <Text style={styles.tutorialBannerMessage} numberOfLines={2}>
+                  {tutorialMessage}
+                </Text>
+              </View>
             </View>
           </View>
-          <TouchableOpacity style={styles.tutorialSkipBtn} onPress={skipOrEndTutorial} activeOpacity={0.8}>
+          <TouchableOpacity style={styles.tutorialSkipBtn} onPress={skipOrEndTutorial} activeOpacity={0.85}>
             <Text style={styles.tutorialSkipBtnText}>Skip ⏩</Text>
           </TouchableOpacity>
-        </View>
+        </>
       )}
 
       {/* Guided Remediation / Hint Demo Banner (during normal game) */}
@@ -1632,15 +1658,16 @@ export default function NumberBondsScreen({ navigation }: Props) {
                   </View>
                   <View style={styles.totalFruitsCluster}>
                     {Array.from({ length: problem.num1 }).map((_, i) => (
-                      <Text
-                        key={i}
-                        style={[
-                          styles.totalFruitEmoji,
-                          problem.num1 > 6 && styles.totalFruitEmojiCompact,
-                        ]}
-                      >
-                        {treeFruits[0]?.emoji ?? '🍎'}
-                      </Text>
+                      <View key={i} style={styles.totalFruitPill}>
+                        <Text
+                          style={[
+                            styles.totalFruitEmoji,
+                            problem.num1 > 6 && styles.totalFruitEmojiCompact,
+                          ]}
+                        >
+                          {treeFruits[0]?.emoji ?? '🍎'}
+                        </Text>
+                      </View>
                     ))}
                   </View>
                   <Text style={styles.totalTapHintText}>🔍 Tap to count</Text>
@@ -2478,21 +2505,21 @@ const styles = StyleSheet.create({
     zIndex: 7,
   },
   totalFruitsBadge: {
-    backgroundColor: 'rgba(255, 111, 0, 0.70)',
+    backgroundColor: '#FF6F00',
     borderWidth: 3,
-    borderColor: 'rgba(255, 255, 255, 0.95)',
+    borderColor: '#FFFFFF',
     borderRadius: 22,
-    paddingHorizontal: 14,
+    paddingHorizontal: 12,
     paddingVertical: 6,
     alignItems: 'center',
     justifyContent: 'center',
-    elevation: 7,
+    elevation: 8,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.28,
+    shadowOpacity: 0.35,
     shadowRadius: 5,
     minWidth: 112,
-    maxWidth: 195,
+    maxWidth: 200,
   },
   totalTapHintText: {
     fontSize: 9.5,
@@ -2698,16 +2725,33 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     justifyContent: 'center',
     alignItems: 'center',
-    maxWidth: 175,
+    maxWidth: 180,
+  },
+  totalFruitPill: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    borderWidth: 1.5,
+    borderColor: '#FFE082',
+    paddingHorizontal: 3,
+    paddingVertical: 1,
+    marginHorizontal: 2.5,
+    marginVertical: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.25,
+    shadowRadius: 1.5,
+    elevation: 3,
   },
   totalFruitEmoji: {
-    fontSize: 22,
-    marginHorizontal: 2,
-    marginVertical: 1,
+    fontSize: 20,
+    textShadowColor: 'rgba(0, 0, 0, 0.35)',
+    textShadowOffset: { width: 0.5, height: 0.5 },
+    textShadowRadius: 1,
   },
   totalFruitEmojiCompact: {
-    fontSize: 17.5,
-    marginHorizontal: 1.5,
+    fontSize: 16,
   },
 
   // Actions Section
@@ -2802,10 +2846,10 @@ const styles = StyleSheet.create({
   },
   tutorialBanner: {
     backgroundColor: '#FFE082',
-    borderBottomWidth: 3,
-    borderBottomColor: '#FFA000',
+    borderBottomWidth: 4,
+    borderBottomColor: '#FF8F00',
     paddingHorizontal: 16,
-    paddingVertical: 10,
+    paddingVertical: 12,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -2819,36 +2863,45 @@ const styles = StyleSheet.create({
   tutorialBannerLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 12,
     flex: 1,
   },
   tutorialBannerIcon: {
-    fontSize: 28,
+    fontSize: 34,
   },
   tutorialBannerKicker: {
-    fontSize: 10,
+    fontSize: 15,
     fontWeight: '900',
-    color: '#E65100',
-    letterSpacing: 1,
+    color: '#D84315',
+    letterSpacing: 1.2,
+    marginBottom: 2,
   },
   tutorialBannerMessage: {
-    fontSize: 13,
-    fontWeight: 'bold',
+    fontSize: 14,
+    fontWeight: '800',
     color: '#4E342E',
   },
   tutorialSkipBtn: {
-    backgroundColor: '#FFF',
-    borderWidth: 2,
-    borderColor: '#FFA000',
-    borderRadius: 16,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    elevation: 2,
+    position: 'absolute',
+    bottom: 24,
+    right: 16,
+    zIndex: 9999,
+    elevation: 12,
+    backgroundColor: '#FF6F00',
+    borderWidth: 2.5,
+    borderColor: '#FFF',
+    borderRadius: 24,
+    paddingHorizontal: 18,
+    paddingVertical: 11,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 5,
   },
   tutorialSkipBtnText: {
-    fontSize: 13,
-    fontWeight: 'bold',
-    color: '#E65100',
+    fontSize: 15,
+    fontWeight: '900',
+    color: '#FFF',
   },
   tutorialBadge: {
     backgroundColor: '#FFF9C4',

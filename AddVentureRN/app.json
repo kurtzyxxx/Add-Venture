@@ -2,7 +2,7 @@
   "expo": {
     "name": "AddVentureRN",
     "slug": "AddVentureRN",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -18,7 +18,10 @@
       },
       "predictiveBackGestureEnabled": false,
       "package": "com.capsbato.addventure",
-      "versionCode": 1
+      "versionCode": 2,
+      "navigationBar": {
+        "visible": "immersive"
+      }
     },
     "web": {
       "favicon": "./assets/favicon.png"

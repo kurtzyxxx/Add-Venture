@@ -24,8 +24,11 @@ export class AdaptiveDifficultyEngine {
     return Math.max(1.0, Math.min(9.9, newDifficulty));
   }
 
-  public getDifficultyLabel(level: number): string {
-    const addPair = Math.floor(level);
-    return `Adding ${addPair}s`;
+  public getDifficultyLabel(level: number, masteredAllLevels = false): string {
+    if (masteredAllLevels) {
+      return 'Random Mastery (1–9)';
+    }
+    const addendLevel = Math.floor(level);
+    return `Adding ${addendLevel}s`;
   }
 }

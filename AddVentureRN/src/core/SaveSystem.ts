@@ -19,7 +19,8 @@ export interface ProgressRecord {
   starsEarned: number;
   totalCorrect: number;        // activities answered correctly (any try)
   totalAttempts: number;       // total activities attempted (resolved)
-  currentDifficulty: number;   // Independent difficulty per strategy
+  currentDifficulty: number;   // Independent difficulty per strategy (1–9)
+  masteredAllLevels?: boolean; // True once Adding 9s is mastered (>=70%); unlocks Random Mastery Mode
   // --- Persistent session state (survives app exit) ---
   sessionActivitiesCount: number; // position in current 10-activity batch (0–10)
   sessionStarsCount: number;
@@ -108,6 +109,8 @@ export class SaveSystem {
       settings: {
         musicEnabled: true,
         soundsEnabled: true,
+        tutorialsEnabled: true,
+        voicePersona: 'oliver',
       },
       adaptiveReviewPending: {
         COUNT_ALL: false,
@@ -136,6 +139,7 @@ export class SaveSystem {
       totalCorrect: 0,
       totalAttempts: 0,
       currentDifficulty: 1,
+      masteredAllLevels: false,
       sessionActivitiesCount: 0,
       sessionStarsCount: 0,
       sessionCorrectCount: 0,
@@ -159,6 +163,7 @@ export class SaveSystem {
           sessionStartTime: r.sessionStartTime ?? Date.now(),
           sessionHintsRemaining: r.sessionHintsRemaining ?? 3,
           currentDifficulty: r.currentDifficulty ?? loaded.profile?.currentDifficulty ?? 1,
+          masteredAllLevels: r.masteredAllLevels ?? false,
         }));
         // Migrate profile
         loaded.profile = {
@@ -173,6 +178,14 @@ export class SaveSystem {
           ...this.createFreshSave().settings,
           ...(loaded as any).settings,
         };
+        if (loaded.settings) {
+          loaded.settings = {
+            musicEnabled: loaded.settings.musicEnabled ?? true,
+            soundsEnabled: true,
+            tutorialsEnabled: loaded.settings.tutorialsEnabled ?? true,
+            voicePersona: loaded.settings.voicePersona === 'teacher' ? 'teacher' : 'oliver',
+          };
+        }
         loaded.adaptiveReviewPending = {
           ...this.createFreshSave().adaptiveReviewPending,
           ...(loaded as any).adaptiveReviewPending,
@@ -221,9 +234,12 @@ export class SaveSystem {
     return this.data.settings;
   }
 
-  public async updateSettings(settings: AudioSettings): Promise<void> {
-    this.data.settings = settings;
-    AudioManager.hydrate(settings);
+  public async updateSettings(settings: Partial<AudioSettings>): Promise<void> {
+    this.data.settings = {
+      ...this.data.settings,
+      ...settings,
+    };
+    AudioManager.hydrate(this.data.settings);
     await this.save();
   }
 
@@ -250,6 +266,26 @@ export class SaveSystem {
   public async updateStrategyDifficulty(strategy: string, newDifficulty: number): Promise<void> {
     const record = this.getProgress(strategy);
     record.currentDifficulty = newDifficulty;
+    this.upsertRecord(record);
+    await this.save();
+  }
+
+  public isStrategyMastered(strategy: string): boolean {
+    return !!this.getProgress(strategy).masteredAllLevels;
+  }
+
+  public areAllStrategiesMastered(): boolean {
+    return (
+      this.isStrategyMastered('COUNT_ALL') &&
+      this.isStrategyMastered('COUNT_ON') &&
+      this.isStrategyMastered('NUMBER_BONDS')
+    );
+  }
+
+  public async markStrategyMastered(strategy: string): Promise<void> {
+    const record = this.getProgress(strategy);
+    record.masteredAllLevels = true;
+    record.currentDifficulty = 9;
     this.upsertRecord(record);
     await this.save();
   }
@@ -569,6 +605,28 @@ export class SaveSystem {
   public async resetAllTutorials(): Promise<void> {
     this.data.tutorialsSeen = {};
     await this.save();
+  }
+
+  /** Whether game tutorials are globally enabled in settings. */
+  public isTutorialsEnabled(): boolean {
+    return this.data.settings.tutorialsEnabled !== false;
+  }
+
+  /** Sets whether game tutorials should be shown when entering modes. */
+  public async setTutorialsEnabled(enabled: boolean): Promise<void> {
+    this.data.settings.tutorialsEnabled = enabled;
+    if (!enabled) {
+      await this.setAllTutorialsSeen(true);
+    } else {
+      await this.resetAllTutorials();
+    }
+    await this.save();
+  }
+
+  /** Whether the tutorial should be launched for the given strategy. */
+  public shouldShowTutorial(strategy: string): boolean {
+    if (!this.isTutorialsEnabled()) return false;
+    return !this.hasSeenTutorial(strategy);
   }
 
   // ── Internals ─────────────────────────────────────────────────────────────

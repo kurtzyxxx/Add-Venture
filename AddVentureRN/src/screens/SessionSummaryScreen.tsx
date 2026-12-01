@@ -21,8 +21,11 @@ export default function SessionSummaryScreen({ route, navigation }: Props) {
   const accuracyPct = activities > 0 ? Math.round((correct / activities) * 100) : 0;
   const hasAdaptiveReview = incorrectProblems.length > 0;
 
-  // Get session history for comparison
+  // Get session history & mastery status
   const gm = GameManager.getInstance();
+  const isMastered = gm.saveSystem.isStrategyMastered(strategy);
+  const justMastered = gm.lastSessionJustMastered;
+  const allThreeMastered = gm.saveSystem.areAllStrategiesMastered();
   const history = gm.saveSystem.getSessionHistoryForStrategy(strategy);
   const lastSession = history.length > 1 ? history[1] : null; // [0] is current (just completed)
   const delta = lastSession ? accuracyPct - lastSession.accuracyPct : null;
@@ -45,12 +48,17 @@ export default function SessionSummaryScreen({ route, navigation }: Props) {
     ]).start();
 
     const label = STRATEGY_LABELS[strategy] ?? strategy;
+    if (accuracyPct >= 70) {
+      AudioManager.playSfx('applause');
+    } else {
+      AudioManager.playSfx('correct');
+    }
     AudioManager.stopSpeech();
     setTimeout(() => {
-      AudioManager.speak(
-        `Great session! You got ${correct} out of ${activities} right, with ${accuracyPct} percent accuracy. ${stars} stars earned!`,
-        { rate: 0.9, pitch: 1.2 }
-      );
+      const spokenMessage = justMastered
+        ? `Congratulations! You mastered all addition levels from 1 to 9 in ${label}! From now on, all 10 questions will be completely randomized!`
+        : `Great session! You got ${correct} out of ${activities} right, with ${accuracyPct} percent accuracy. ${stars} stars earned!`;
+      AudioManager.speak(spokenMessage, { rate: 0.9, pitch: 1.2 });
     }, 400);
   }, []);
 
@@ -101,8 +109,33 @@ export default function SessionSummaryScreen({ route, navigation }: Props) {
         <Animated.View style={{ opacity: fadeIn, transform: [{ translateY: slideUp }] }}>
 
           {/* Title */}
-          <Text style={styles.title}>Session Complete! 🏆</Text>
-          <Text style={styles.strategyLabel}>{STRATEGY_LABELS[strategy] ?? strategy}</Text>
+          <Text style={styles.title}>
+            {justMastered ? 'All Levels Mastered! 🏆' : 'Session Complete! 🏆'}
+          </Text>
+          <Text style={styles.strategyLabel}>
+            {STRATEGY_LABELS[strategy] ?? strategy}
+            {isMastered ? ' · 🎲 Random Mastery Mode' : ''}
+          </Text>
+
+          {/* Grand Mastery Congratulatory Banner */}
+          {justMastered && (
+            <View style={styles.masteryCongratsCard}>
+              <Text style={styles.masteryCongratsTitle}>
+                🎉 Congratulations! Adding 1s to 9s Complete!
+              </Text>
+              <Text style={styles.masteryCongratsText}>
+                You mastered every addition level in {STRATEGY_LABELS[strategy] ?? strategy}! From now on, all 10 questions in every session will be completely randomized to keep your math skills sharp!
+              </Text>
+            </View>
+          )}
+
+          {allThreeMastered && (
+            <View style={styles.grandChampionBadge}>
+              <Text style={styles.grandChampionText}>
+                🌟 Grand Orchard Champion — All 3 Strategies Mastered!
+              </Text>
+            </View>
+          )}
 
           {/* Accuracy ring card */}
           <View style={styles.card}>
@@ -158,7 +191,9 @@ export default function SessionSummaryScreen({ route, navigation }: Props) {
             onPress={handleContinue}
             activeOpacity={0.85}
           >
-            <Text style={styles.primaryBtnText}>Continue to Next Level</Text>
+            <Text style={styles.primaryBtnText}>
+              {isMastered ? 'Play Random Practice 🎲' : 'Continue to Next Level'}
+            </Text>
           </TouchableOpacity>
 
           <View style={styles.secondaryActionsRow}>
@@ -213,7 +248,46 @@ const styles = StyleSheet.create({
     fontWeight: 'bold',
     color: 'rgba(255,255,255,0.75)',
     textAlign: 'center',
-    marginBottom: 24,
+    marginBottom: 18,
+  },
+  masteryCongratsCard: {
+    backgroundColor: '#FFF8E1',
+    borderRadius: 22,
+    padding: 18,
+    marginBottom: 16,
+    borderWidth: 3,
+    borderColor: '#FFB300',
+    elevation: 6,
+  },
+  masteryCongratsTitle: {
+    fontSize: 18,
+    fontWeight: '900',
+    color: '#E65100',
+    textAlign: 'center',
+    marginBottom: 6,
+  },
+  masteryCongratsText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#4E342E',
+    textAlign: 'center',
+    lineHeight: 20,
+  },
+  grandChampionBadge: {
+    backgroundColor: '#43A047',
+    borderRadius: 18,
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    marginBottom: 16,
+    borderWidth: 2,
+    borderColor: '#FFF',
+    alignItems: 'center',
+  },
+  grandChampionText: {
+    fontSize: 14,
+    fontWeight: '900',
+    color: '#FFF',
+    textAlign: 'center',
   },
   card: {
     backgroundColor: 'rgba(255,255,255,0.95)',
